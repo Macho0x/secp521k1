@@ -3,9 +3,10 @@
  * SECP521K1_BENCH_ITERS sets iterations per sample (their default is 20000).
  * field_mul and scalar_mul run iters*10, matching bench_internal.
  *
- * Nonce is one SHA-512(key || msg), not RFC6979. Field inverse is Fermat,
- * not SafeGCD. Scalar multiplication is binary double-and-add.
- * No Schnorr, recovery, or ElligatorSwift in this file.
+ * Nonce is one SHA-512(key || msg), not RFC6979.
+ * Secret scalar multiplication is the constant-time GLV window in secp521k1.c.
+ * Verification is the variable-time GLV wNAF. No Schnorr, recovery, or
+ * ElligatorSwift in this file.
  */
 
 #define main secp521k1_selftest_main
@@ -93,19 +94,7 @@ static int sc_eq(const sc a, const sc b) {
     return v == 0;
 }
 
-static int sc_bit(const sc a, int i) {
-    return (int)((a[i >> 6] >> (i & 63)) & 1);
-}
-
-static int sc_cmp(const sc a, const sc b) {
-    for (int i = 8; i >= 0; i--) {
-        if (a[i] > b[i]) return 1;
-        if (a[i] < b[i]) return -1;
-    }
-    return 0;
-}
-
-static int sc_ge_n(const sc a) { return sc_cmp(a, secp521k1_n) >= 0; }
+static int sc_ge_n(const sc a) { return (int)(limbs_ge_mask(a, secp521k1_n) & 1); }
 
 static void sc_sub_n(sc r) {
     uint64_t borrow = 0;
@@ -125,8 +114,7 @@ static void sc_add(sc r, const sc a, const sc b) {
         t[i] = (uint64_t)carry;
         carry >>= 64;
     }
-    if (carry) abort();
-    if (sc_ge_n(t)) sc_sub_n(t);
+    limbs_sub_masked(t, secp521k1_n, limbs_ge_mask(t, secp521k1_n));
     sc_copy(r, t);
 }
 
@@ -134,26 +122,19 @@ static void sc_sub(sc r, const sc a, const sc b) {
     sc t;
     uint64_t borrow = 0;
     for (int i = 0; i < 9; i++) {
-        unsigned __int128 diff = (unsigned __int128)a[i] - b[i] - borrow;
-        t[i] = (uint64_t)diff;
-        borrow = (diff >> 64) ? 1 : 0;
+        unsigned __int128 sub = (unsigned __int128)b[i] + borrow;
+        unsigned __int128 cur = a[i];
+        borrow = cur < sub;
+        t[i] = (uint64_t)(cur - sub);
     }
-    if (borrow) {
-        unsigned __int128 carry = 0;
-        for (int i = 0; i < 9; i++) {
-            carry += (unsigned __int128)t[i] + secp521k1_n[i];
-            t[i] = (uint64_t)carry;
-            carry >>= 64;
-        }
+    uint64_t mask = 0 - borrow;
+    unsigned __int128 carry = 0;
+    for (int i = 0; i < 9; i++) {
+        carry += (unsigned __int128)t[i] + (secp521k1_n[i] & mask);
+        t[i] = (uint64_t)carry;
+        carry >>= 64;
     }
     sc_copy(r, t);
-}
-
-static int below_521(const uint64_t wide[18]) {
-    for (int i = 9; i < 18; i++) {
-        if (wide[i]) return 0;
-    }
-    return (wide[8] >> 9) == 0;
 }
 
 static void split_521(const uint64_t wide[18], uint64_t low[9], uint64_t high[9]) {
@@ -187,8 +168,7 @@ static void mul_delta(uint64_t out[16], const uint64_t high[9]) {
 }
 
 static void sc_reduce(sc r, uint64_t wide[18]) {
-    for (int round = 0; round < 6; round++) {
-        if (below_521(wide)) break;
+    for (int round = 0; round < 4; round++) {
         uint64_t low[9], high[9], prod[16];
         split_521(wide, low, high);
         mul_delta(prod, high);
@@ -202,13 +182,9 @@ static void sc_reduce(sc r, uint64_t wide[18]) {
         }
         if (carry) abort();
     }
-    if (!below_521(wide)) abort();
     memcpy(r, wide, sizeof(sc));
-    for (int i = 0; i < 4; i++) {
-        if (!sc_ge_n(r)) return;
-        sc_sub_n(r);
-    }
-    if (sc_ge_n(r)) abort();
+    limbs_sub_masked(r, secp521k1_n, limbs_ge_mask(r, secp521k1_n));
+    limbs_sub_masked(r, secp521k1_n, limbs_ge_mask(r, secp521k1_n));
 }
 
 static void sc_mul(sc r, const sc a, const sc b) {
@@ -235,19 +211,9 @@ static void sc_mul(sc r, const sc a, const sc b) {
     sc_reduce(r, wide);
 }
 
-static void sc_inv(sc r, const sc a) {
-    sc exp, base, res;
-    sc_copy(exp, secp521k1_n);
-    exp[0] -= 2;
-    sc_copy(base, a);
-    sc_clear(res);
-    res[0] = 1;
-    for (int i = 520; i >= 0; i--) {
-        sc_mul(res, res, res);
-        if (sc_bit(exp, i)) sc_mul(res, res, base);
-    }
-    sc_copy(r, res);
-}
+static void sc_inv(sc r, const sc a) { inv_ct(r, a, secp521k1_n); }
+
+static void sc_inv_var(sc r, const sc a) { inv_var(r, a, secp521k1_n); }
 
 static int sc_load_be(sc r, const uint8_t *be, size_t len) {
     uint64_t w[9] = {0};
@@ -363,8 +329,8 @@ static void fe_sqrt(fe r, const fe a) {
 
 static void sc_from_fe(sc r, const fe a) {
     memcpy(r, a, sizeof(sc));
-    if (sc_ge_n(r)) sc_sub_n(r);
-    if (sc_ge_n(r)) abort();
+    limbs_sub_masked(r, secp521k1_n, limbs_ge_mask(r, secp521k1_n));
+    limbs_sub_masked(r, secp521k1_n, limbs_ge_mask(r, secp521k1_n));
 }
 
 static void load_generator(point *G) {
@@ -372,14 +338,7 @@ static void load_generator(point *G) {
 }
 
 static void scalar_mult_joint(point *r, const sc u1, const point *g, const sc u2, const point *q) {
-    point gg = *g;
-    point qq = *q;
-    point_set_infinity(r);
-    for (int i = 520; i >= 0; i--) {
-        point_double(r, r);
-        if (sc_bit(u1, i)) point_add(r, r, &gg);
-        if (sc_bit(u2, i)) point_add(r, r, &qq);
-    }
+    scalar_mult_public(r, u1, g, u2, q);
 }
 
 static void compress_point(uint8_t out[67], const point *P) {
@@ -473,18 +432,20 @@ static int ecdsa_sign(uint8_t *der, size_t *derlen, const uint8_t key[66], const
     sc_inv(kinv, k);
     sc_mul(s, t, kinv);
     if (sc_is_zero(s)) return 0;
-    sc half;
+    sc half, flipped, norder;
     uint64_t carry_bit = 0;
     for (int i = 8; i >= 0; i--) {
         uint64_t limb = secp521k1_n[i];
         half[i] = (limb >> 1) | (carry_bit << 63);
         carry_bit = limb & 1;
     }
-    if (sc_cmp(s, half) > 0) {
-        sc n;
-        sc_copy(n, secp521k1_n);
-        sc_sub(s, n, s);
-    }
+    sc_copy(norder, secp521k1_n);
+    sc_sub(flipped, norder, s);
+    uint64_t diff = 0;
+    for (int i = 0; i < 9; i++) diff |= s[i] ^ half[i];
+    uint64_t nz = (diff | (0 - diff)) >> 63;
+    uint64_t gt = limbs_ge_mask(s, half) & ~(0 - (nz ^ 1));
+    for (int i = 0; i < 9; i++) s[i] = (s[i] & ~gt) | (flipped[i] & gt);
     uint8_t body[150];
     size_t n1 = der_put_int(body, r);
     size_t n2 = der_put_int(body + n1, s);
@@ -511,14 +472,14 @@ static int ecdsa_verify(const uint8_t *der, size_t derlen, const uint8_t msg[66]
     point Q, G, Rpt;
     if (!decompress(&Q, pub)) return -1;
     sc_load_be_mod(z, msg, 66);
-    sc_inv(w, s);
+    sc_inv_var(w, s);
     sc_mul(u1, z, w);
     sc_mul(u2, r, w);
     load_generator(&G);
     scalar_mult_joint(&Rpt, u1, &G, u2, &Q);
     if (Rpt.infinity) return 0;
     fe x, y;
-    point_to_affine(x, y, &Rpt);
+    point_to_affine_var(x, y, &Rpt);
     sc rx;
     sc_from_fe(rx, x);
     return sc_eq(rx, r);
@@ -624,6 +585,7 @@ static void self_check(void) {
         0x6a, 0xd6, 0xbe, 0x05, 0xe2, 0x83, 0xd4, 0xe9, 0x96, 0x4c, 0x64, 0x04, 0xe6, 0x6a, 0xfc, 0x30
     };
     require(memcmp(out, ecdh_g, 64) == 0, "ecdh(1,G)");
+    fprintf(stderr, "secp521k1 %s\n", SECP521K1_VERSION);
     fprintf(stderr, "self-check ok\n");
 }
 
