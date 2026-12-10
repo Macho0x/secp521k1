@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+/secp521k1
+/bench
+*.o

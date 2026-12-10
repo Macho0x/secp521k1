@@ -1,0 +1,15 @@
+{
+  "c": 43411369,
+  "b": 10,
+  "ctr": 1,
+  "t": 1591850691147187590533593771328007477491081326008240949851560713681065208408345,
+  "seconds": 336.4,
+  "primes_seen": 29988,
+  "p": "0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd699857",
+  "n": "0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff240a46ffe355282aee415c128e83467b31a200f14bc305c13dfaa797ba91e2f3f",
+  "q_twist": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaf3fc9300098e47f1b094e14f25d43dd6ef74aa5a3c14536a40ac72cd6c5e7007b",
+  "Gx": "0x537cdaef3d6042ff2bdec0667722ed6bb659ca0152f8c2ee4396ddaeacf51c63a2ea957bdee277f99c66ebd3574101facc8c1e4dc8363a518d6d748d9cbe236c",
+  "Gy": "0x1b4af4689067bceadd4cab9a6e3f844219f25d14efe66407504baabcdba1efebc62afdc9c0e27245a19328532a0b16c458c1241bca1a3b2ce22756ac352579328c8",
+  "mr_bases": 64,
+  "mr_note": "probable primes, first 64 prime bases, not ECPP"
+}
